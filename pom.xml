@@ -64,6 +64,8 @@ under the License.
     <mavenVersion>3.9.16</mavenVersion>
     <version.plexus-utils>3.6.2</version.plexus-utils>
     <project.build.outputTimestamp>2025-05-27T21:55:59Z</project.build.outputTimestamp>
+    <!-- each IT forks its own Maven; override with -Dinvoker.parallelThreads=N -->
+    <invoker.parallelThreads>0.75C</invoker.parallelThreads>
   </properties>
 
   <dependencies>
@@ -139,6 +141,7 @@ under the License.
                 <goals>
                   <goal>clean</goal>
                 </goals>
+                <mavenOpts>-XX:TieredStopAtLevel=1 -XX:+UseSerialGC</mavenOpts>
               </configuration>
             </plugin>
           </plugins>
