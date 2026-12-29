@@ -24,9 +24,14 @@ import java.nio.file.DirectoryNotEmptyException;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.Properties;
 import java.util.Set;
 
+import org.apache.maven.execution.DefaultMavenExecutionRequest;
+import org.apache.maven.execution.MavenExecutionRequest;
+import org.apache.maven.execution.MavenSession;
 import org.apache.maven.plugin.logging.Log;
+import org.eclipse.aether.DefaultRepositorySystemSession;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
@@ -34,8 +39,10 @@ import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
+import static java.nio.file.Files.createDirectories;
 import static java.nio.file.Files.createDirectory;
 import static java.nio.file.Files.createFile;
+import static java.nio.file.Files.createSymbolicLink;
 import static java.nio.file.Files.exists;
 import static java.nio.file.Files.setPosixFilePermissions;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -43,6 +50,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
@@ -136,5 +144,73 @@ class CleanerTest {
         final Cleaner cleaner = new Cleaner(null, log, false, null, null, false);
         assertDoesNotThrow(() -> cleaner.delete(basedir, null, false, false, false));
         verify(log, never()).warn(any(CharSequence.class), any(Throwable.class));
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void fastDeleteRemovesLeftovers(@TempDir Path tempDir) throws Exception {
+        final Path root = createDirectory(tempDir.resolve("root"));
+        final Path fastDir = createDirectories(root.resolve("target/.clean"));
+        final Path leftover = createDirectory(fastDir.resolve("leftover"));
+
+        fastDelete(root, fastDir);
+
+        assertFalse(exists(leftover));
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void fastDeleteKeepsContentBehindLinkedFastDir(@TempDir Path tempDir) throws Exception {
+        final Path root = createDirectory(tempDir.resolve("root"));
+        final Path kept = createDirectories(tempDir.resolve("other/kept"));
+        createDirectory(root.resolve("target"));
+        final Path fastDir = createSymbolicLink(root.resolve("target/.clean"), kept.getParent());
+
+        fastDelete(root, fastDir);
+
+        assertTrue(exists(kept));
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void fastDeleteKeepsContentBehindLinkedParentOfFastDir(@TempDir Path tempDir) throws Exception {
+        final Path root = createDirectory(tempDir.resolve("root"));
+        final Path kept = createDirectories(tempDir.resolve("other/.clean/kept"));
+        createSymbolicLink(root.resolve("target"), tempDir.resolve("other"));
+
+        fastDelete(root, root.resolve("target/.clean"));
+
+        assertTrue(exists(kept));
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void fastDeleteRemovesLeftoversWithLinkAboveRoot(@TempDir Path tempDir) throws Exception {
+        final Path leftover = createDirectories(tempDir.resolve("real/root/target/.clean/leftover"));
+        final Path root = createSymbolicLink(tempDir.resolve("link"), tempDir.resolve("real"))
+                .resolve("root");
+
+        fastDelete(root, root.resolve("target/.clean"));
+
+        assertFalse(exists(leftover));
+    }
+
+    /**
+     * Deletes the build directory of a module in fast mode, up to the end of the session.
+     */
+    private void fastDelete(Path root, Path fastDir) throws Exception {
+        final Path basedir = createDirectories(root.resolve("module/target"));
+        final MavenExecutionRequest request = new DefaultMavenExecutionRequest();
+        final Properties systemProperties = new Properties();
+        systemProperties.setProperty("maven.multiModuleProjectDirectory", root.toString());
+        final MavenSession session = mock();
+        when(session.getRequest()).thenReturn(request);
+        when(session.getSystemProperties()).thenReturn(systemProperties);
+        when(session.getRepositorySession()).thenReturn(new DefaultRepositorySystemSession());
+
+        new Cleaner(session, log, false, fastDir, "at-end", false).delete(basedir, null, false, true, false);
+        request.getExecutionListener().sessionEnded(null);
+
+        assertFalse(exists(basedir));
     }
 }
