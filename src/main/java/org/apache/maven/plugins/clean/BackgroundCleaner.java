@@ -25,6 +25,7 @@ import java.nio.file.DirectoryNotEmptyException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
@@ -272,9 +273,21 @@ final class BackgroundCleaner implements Listener, Runnable {
      * whether it used {@code force=true}. As a consequence, read-only files that
      * survived a killed build will not be force-deleted here; they will remain until
      * the user runs a new clean with {@code force=true}.</p>
+     *
+     * <p>Nothing is deleted if the fast directory is reached through a symbolic link: what is behind
+     * the link was not necessarily put there by this plugin.</p>
      */
     private void scanForLeftovers() {
         if (Files.isDirectory(fastDir)) {
+            try {
+                if (isLinked()) {
+                    logger.debug("Not cleaning leftovers in " + fastDir + " because it is behind a symbolic link.");
+                    return;
+                }
+            } catch (IOException e) {
+                logger.debug("Failed to check " + fastDir + " for symbolic links.", e);
+                return;
+            }
             try (DirectoryStream<Path> stream = Files.newDirectoryStream(fastDir)) {
                 for (Path child : stream) {
                     if (Files.isDirectory(child)) {
@@ -291,6 +304,30 @@ final class BackgroundCleaner implements Listener, Runnable {
                 logger.debug("Failed to scan for leftover directories in " + fastDir + '.', e);
             }
         }
+    }
+
+    /**
+     * Returns whether the fast directory, or a parent of it below the root directory, is a symbolic link
+     * or an NTFS junction. Links above the root directory are ignored.
+     */
+    private boolean isLinked() throws IOException {
+        Path rootDir = null;
+        try {
+            rootDir = session.getRootDirectory();
+        } catch (IllegalStateException e) {
+            logger.debug("Missing root directory, checking only " + fastDir + " for symbolic links.", e);
+        }
+        Path path = fastDir.toAbsolutePath();
+        do {
+            BasicFileAttributes attrs =
+                    Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            // MCLEAN-93: NTFS junctions have isDirectory() and isOther() attributes set.
+            if (attrs.isSymbolicLink() || (attrs.isDirectory() && attrs.isOther())) {
+                return true;
+            }
+            path = path.getParent();
+        } while (path != null && rootDir != null && path.startsWith(rootDir) && !path.equals(rootDir));
+        return false;
     }
 
     /**

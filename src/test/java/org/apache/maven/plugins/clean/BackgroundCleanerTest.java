@@ -330,6 +330,61 @@ class BackgroundCleanerTest {
     }
 
     /**
+     * What is behind a linked staging directory was not necessarily put there by this plugin.
+     */
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void scanForLeftoversIgnoresLinkedFastDir(@TempDir Path tempDir) throws Exception {
+        Path root = createDirectory(tempDir.resolve("root"));
+        Path kept = Files.createDirectories(tempDir.resolve("other/kept"));
+        Path fastDir = Files.createSymbolicLink(root.resolve("clean"), kept.getParent());
+
+        scanForLeftovers(root, fastDir);
+
+        assertTrue(exists(kept));
+    }
+
+    /**
+     * Same as above, with the link at a parent of the staging directory.
+     */
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void scanForLeftoversIgnoresLinkedParentOfFastDir(@TempDir Path tempDir) throws Exception {
+        Path root = createDirectory(tempDir.resolve("root"));
+        Path kept = Files.createDirectories(tempDir.resolve("other/target/clean/kept"));
+        Files.createSymbolicLink(root.resolve(".mvn"), tempDir.resolve("other"));
+
+        scanForLeftovers(root, root.resolve(".mvn/target/clean"));
+
+        assertTrue(exists(kept));
+    }
+
+    /**
+     * A link above the root directory is where the user put the project, so leftovers are still deleted.
+     */
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void scanForLeftoversAcceptsLinkAboveRoot(@TempDir Path tempDir) throws Exception {
+        Path leftover = Files.createDirectories(tempDir.resolve("real/root/.mvn/target/clean/leftover"));
+        Path root = Files.createSymbolicLink(tempDir.resolve("link"), tempDir.resolve("real"))
+                .resolve("root");
+
+        scanForLeftovers(root, root.resolve(".mvn/target/clean"));
+
+        assertFalse(exists(leftover));
+    }
+
+    private void scanForLeftovers(Path root, Path fastDir) {
+        ArgumentCaptor<Listener> captor = ArgumentCaptor.forClass(Listener.class);
+        Session session = mockSession(captor);
+        when(session.getRootDirectory()).thenReturn(root);
+        BackgroundCleaner.getOrCreate(session, mock(Log.class), fastDir, FastMode.BACKGROUND);
+        Event event = mock(Event.class);
+        when(event.getType()).thenReturn(EventType.SESSION_ENDED);
+        captor.getValue().onEvent(event);
+    }
+
+    /**
      * When the staging directory does not exist, {@code scanForLeftovers} must not throw
      * and the constructor must complete normally.
      */
