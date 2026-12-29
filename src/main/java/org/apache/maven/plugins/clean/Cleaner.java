@@ -445,13 +445,36 @@ class Cleaner {
 
         synchronized void init(Path fastDir, Path dir) throws IOException {
             if (isDirectory(fastDir)) {
-                try (DirectoryStream<Path> children = newDirectoryStream(fastDir)) {
-                    for (Path child : children) {
-                        doDelete(child);
+                if (isLinked(fastDir)) {
+                    // The content was not necessarily put there by this plugin.
+                    cleaner.log.debug(
+                            "Not cleaning leftovers in " + fastDir + " because it is behind a symbolic link.");
+                } else {
+                    try (DirectoryStream<Path> children = newDirectoryStream(fastDir)) {
+                        for (Path child : children) {
+                            doDelete(child);
+                        }
                     }
                 }
             }
             doDelete(dir);
+        }
+
+        /**
+         * Returns whether the fast directory, or a parent of it below the root directory of the build, is a
+         * symbolic link or an NTFS junction. Links above the root directory are ignored.
+         */
+        private boolean isLinked(Path fastDir) throws IOException {
+            String root = cleaner.session.getSystemProperties().getProperty("maven.multiModuleProjectDirectory");
+            Path rootDir = root != null ? fastDir.getFileSystem().getPath(root) : null;
+            Path path = fastDir.toAbsolutePath();
+            do {
+                if (cleaner.isSymbolicLink(path)) {
+                    return true;
+                }
+                path = path.getParent();
+            } while (path != null && rootDir != null && path.startsWith(rootDir) && !path.equals(rootDir));
+            return false;
         }
 
         synchronized Path pollNext() {
