@@ -18,6 +18,7 @@
  */
 package org.apache.maven.plugins.clean;
 
+import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Properties;
 
@@ -29,10 +30,12 @@ import org.apache.maven.plugin.logging.Log;
 import org.eclipse.aether.DefaultRepositorySystemSession;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 import static java.nio.file.Files.createDirectories;
 import static java.nio.file.Files.createFile;
+import static java.nio.file.Files.createSymbolicLink;
 import static java.nio.file.Files.exists;
 import static org.apache.maven.api.plugin.testing.MojoExtension.setVariableValueToObject;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -98,6 +101,81 @@ class CleanMojoParametersTest {
         mojo.execute();
 
         assertFalse(exists(reports));
+        assertCleaned();
+    }
+
+    @Test
+    void verboseLogsDeletedFilesAsInfo() throws Exception {
+        final String message = "Deleting file " + targetFile.toRealPath();
+        set("verbose", true);
+
+        mojo.execute();
+
+        verify(log).info(message);
+    }
+
+    @Test
+    void verboseIsEnabledByDebugLogging() throws Exception {
+        final String message = "Deleting file " + targetFile.toRealPath();
+        when(log.isDebugEnabled()).thenReturn(true);
+
+        mojo.execute();
+
+        verify(log).info(message);
+    }
+
+    @Test
+    void notVerboseLogsDeletedFilesAsDebug() throws Exception {
+        final String message = "Deleting file " + targetFile.toRealPath();
+        when(log.isDebugEnabled()).thenReturn(true);
+        set("verbose", false);
+
+        mojo.execute();
+
+        verify(log).debug(message);
+        verify(log, never()).info(message);
+    }
+
+    @Test
+    void linksInBuildDirectoryAreNotFollowed() throws Exception {
+        final Path linkedFile = createLinkedFile();
+
+        mojo.execute();
+
+        assertTrue(exists(linkedFile));
+        assertCleaned();
+    }
+
+    @Test
+    void linksInBuildDirectoryAreFollowed() throws Exception {
+        final Path linkedFile = createLinkedFile();
+        set("followSymLinks", true);
+
+        mojo.execute();
+
+        assertFalse(exists(linkedFile));
+        assertCleaned();
+    }
+
+    @Test
+    void linksInFilesetAreNotFollowed() throws Exception {
+        final Path linkedFile = createLinkedFile();
+        useFileset(false);
+
+        mojo.execute();
+
+        assertTrue(exists(linkedFile));
+        assertCleaned();
+    }
+
+    @Test
+    void linksInFilesetAreFollowed() throws Exception {
+        final Path linkedFile = createLinkedFile();
+        setVariableValueToObject(useFileset(false), "followSymlinks", true);
+
+        mojo.execute();
+
+        assertFalse(exists(linkedFile));
         assertCleaned();
     }
 
@@ -222,12 +300,36 @@ class CleanMojoParametersTest {
         setVariableValueToObject(mojo, parameter, value);
     }
 
-    private void useFileset(boolean useDefaultExcludes) throws Exception {
+    /**
+     * Creates a file outside the build directory, in a directory which is linked from the build directory.
+     */
+    private Path createLinkedFile() throws Exception {
+        final Path linked = createDirectories(root.resolve("linked"));
+        final Path link = target.resolve("link");
+        if (OS.WINDOWS.isCurrentOs()) {
+            // Unlike symbolic links, junctions do not need a special privilege.
+            final Process process = new ProcessBuilder("cmd", "/c", "mklink", "/j", link.toString(), linked.toString())
+                    .redirectErrorStream(true)
+                    .redirectOutput(root.resolve("mklink.log").toFile())
+                    .start();
+            if (process.waitFor() != 0) {
+                throw new IOException("Unable to create junction " + link);
+            }
+        } else {
+            createSymbolicLink(link, linked);
+        }
+        final Path linkedFile = createFile(linked.resolve("file.txt"));
+        assertTrue(exists(link.resolve("file.txt")));
+        return linkedFile;
+    }
+
+    private Fileset useFileset(boolean useDefaultExcludes) throws Exception {
         final Fileset fileset = new Fileset();
         setVariableValueToObject(fileset, "directory", target.toFile());
         setVariableValueToObject(fileset, "useDefaultExcludes", useDefaultExcludes);
         set("excludeDefaultDirectories", true);
         set("filesets", new Fileset[] {fileset});
+        return fileset;
     }
 
     private void useFast(String fastMode) throws Exception {

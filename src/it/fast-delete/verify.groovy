@@ -18,4 +18,15 @@
  */
 
 File buildLog = new File(basedir, 'build.log')
-return buildLog.text.contains('mvn-background-cleaner')
+assert buildLog.text.contains('mvn-background-cleaner')
+
+File targetDir = new File(basedir, 'target')
+System.out.println("Checking for absence of " + targetDir)
+assert !targetDir.exists()
+
+File fastDir = new File(basedir, '.fastdir')
+System.out.println("Checking for empty directory " + fastDir)
+assert fastDir.isDirectory()
+assert fastDir.list().length == 0
+
+assert new File(basedir, 'pom.xml').exists()

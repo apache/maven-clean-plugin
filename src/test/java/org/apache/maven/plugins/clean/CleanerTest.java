@@ -19,6 +19,7 @@
 package org.apache.maven.plugins.clean;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.AccessDeniedException;
 import java.nio.file.DirectoryNotEmptyException;
 import java.nio.file.Path;
@@ -26,6 +27,7 @@ import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Properties;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 
 import org.apache.maven.execution.DefaultMavenExecutionRequest;
 import org.apache.maven.execution.MavenExecutionRequest;
@@ -43,6 +45,7 @@ import static java.nio.file.Files.createDirectories;
 import static java.nio.file.Files.createDirectory;
 import static java.nio.file.Files.createFile;
 import static java.nio.file.Files.createSymbolicLink;
+import static java.nio.file.Files.delete;
 import static java.nio.file.Files.exists;
 import static java.nio.file.Files.setPosixFilePermissions;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -109,6 +112,40 @@ class CleanerTest {
         final DirectoryNotEmptyException cause =
                 assertInstanceOf(DirectoryNotEmptyException.class, exception.getCause());
         assertEquals(basedir.toString(), cause.getMessage());
+    }
+
+    @Test
+    void deleteFailsWithoutRetryWhenTemporarilyBlocked(@TempDir Path tempDir) throws Exception {
+        final Path basedir = createDirectory(tempDir.resolve("target"));
+        final BlockingSelector selector = new BlockingSelector(basedir.resolve("blocker"));
+        final Cleaner cleaner = new Cleaner(null, log, false, null, null, false);
+
+        assertThrows(IOException.class, () -> cleaner.delete(basedir, selector, false, true, false));
+
+        assertTrue(exists(basedir));
+    }
+
+    @Test
+    void deleteSucceedsAfterRetryWhenTemporarilyBlocked(@TempDir Path tempDir) throws Exception {
+        final Path basedir = createDirectory(tempDir.resolve("target"));
+        final BlockingSelector selector = new BlockingSelector(basedir.resolve("blocker"));
+        final Cleaner cleaner = new Cleaner(null, log, false, null, null, false);
+        final Thread unblocker = new Thread(() -> {
+            try {
+                selector.blocked.await();
+                // Longer than the first delay, much shorter than the sum of all delays between the attempts.
+                Thread.sleep(100);
+                delete(selector.blocker);
+            } catch (IOException | InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+        });
+        unblocker.start();
+
+        cleaner.delete(basedir, selector, false, true, true);
+
+        unblocker.join();
+        assertFalse(exists(basedir));
     }
 
     @Test
@@ -212,5 +249,36 @@ class CleanerTest {
         request.getExecutionListener().sessionEnded(null);
 
         assertFalse(exists(basedir));
+    }
+
+    /**
+     * Selects everything, but creates a file just before the base directory is deleted, so that the first attempt to
+     * delete the base directory fails because it is not empty.
+     */
+    private static final class BlockingSelector implements Selector {
+
+        private final Path blocker;
+
+        private final CountDownLatch blocked = new CountDownLatch(1);
+
+        BlockingSelector(Path blocker) {
+            this.blocker = blocker;
+        }
+
+        @Override
+        public boolean isSelected(String pathname) {
+            try {
+                createFile(blocker);
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+            blocked.countDown();
+            return true;
+        }
+
+        @Override
+        public boolean couldHoldSelected(String pathname) {
+            return true;
+        }
     }
 }
