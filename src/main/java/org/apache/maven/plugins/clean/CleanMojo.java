@@ -77,7 +77,7 @@ public class CleanMojo extends AbstractMojo {
      *
      * @since 2.1.1
      */
-    @Parameter(defaultValue = "${project.build.outputDirectory}", readonly = true, required = true)
+    @Parameter(defaultValue = "${project.reporting.outputDirectory}", readonly = true, required = true)
     private File reportDirectory;
 
     /**
